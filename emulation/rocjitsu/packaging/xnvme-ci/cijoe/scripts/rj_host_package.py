@@ -24,7 +24,7 @@ RJ = "emulation/rocjitsu"
 HERE = f"{RJ}/packaging/xnvme-ci"
 DERIVE_CONFIG = (
     "python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1])); "
-    "c[\"vm\"][\"gpu\"][\"pci\"][\"vram_aperture_bytes\"]=int(sys.argv[3]); "
+    "c[\"vm\"][\"gpu\"].setdefault(\"pci\",{})[\"vram_aperture_bytes\"]=int(sys.argv[3]); "
     "json.dump(c,open(sys.argv[2],\"w\"),indent=2)'"
 )
 
