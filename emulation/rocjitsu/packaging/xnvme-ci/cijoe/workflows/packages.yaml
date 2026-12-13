@@ -13,7 +13,7 @@ steps:
   run: |
     export DEBIAN_FRONTEND=noninteractive
     apt-get -qy update
-    apt-get -qy install --no-install-recommends build-essential clang cmake ninja-build git ca-certificates python3 file
+    apt-get -qy install --no-install-recommends build-essential clang cmake ninja-build git ca-certificates python3 file zlib1g-dev libzstd-dev
     git config --global --add safe.directory '*'
 
 - name: rj_host_package
