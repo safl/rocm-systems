@@ -644,6 +644,34 @@ TEST(VfioDeviceHost, WithholdsAWindowSharedWithoutADescriptor) {
       << "the device must not be told about a window it could never read";
 }
 
+// A store to an address that no window covers, such as the BAR of a device the
+// client emulates, faults. The fault is logged so the store is not lost without
+// a trace, but once per client, since a device may retry the access.
+TEST(VfioDeviceHost, ReportsAFaultedAccessOnce) {
+  ServedDevice served;
+  ASSERT_TRUE(served.start());
+  rocjitsu::test::VfioUserClient client;
+  ASSERT_TRUE(served.attach(client));
+  uint32_t regions = 0;
+  uint32_t irqs = 0;
+  ASSERT_TRUE(client.device_info(regions, irqs));
+
+  const std::array<std::byte, 4> doorbell{};
+  testing::internal::CaptureStderr();
+  const simdojo::DmaAccessOutcome first = served.host().write_outcome(0xfe001008, doorbell);
+  const simdojo::DmaAccessOutcome second = served.host().write_outcome(0xfe001008, doorbell);
+  const std::string warnings = testing::internal::GetCapturedStderr();
+
+  EXPECT_EQ(first, simdojo::DmaAccessOutcome::Faulted);
+  EXPECT_EQ(second, simdojo::DmaAccessOutcome::Faulted);
+  const std::string expected = "a device write of guest memory at 0xfe001008+4 faulted";
+  const std::size_t at = warnings.find(expected);
+  EXPECT_NE(at, std::string::npos) << warnings;
+  EXPECT_EQ(warnings.find(expected, at + 1), std::string::npos)
+      << "the fault was reported more than once:\n"
+      << warnings;
+}
+
 TEST(VfioTargetGrants, StandardDescriptorlessMapResolvesOwnerFromPciBar) {
   MappedGrantPair pair;
   ASSERT_TRUE(pair.built());
@@ -1860,6 +1888,53 @@ TEST(VfioDeviceHostLifecycle, RawEnotconnRevokesAndResetsBeforeDetach) {
   EXPECT_FALSE(snapshot.disconnect_in_progress);
   EXPECT_EQ(snapshot.completed_disconnects, 1u);
   EXPECT_EQ(serve_result, rocjitsu::VfioDeviceHost::ServeResult::Stopped);
+}
+
+// A device whose BAR the client maps by descriptor stops serving when its sole
+// client leaves. The counts of declined windows and faulted accesses explain a
+// guest whose device made no progress, so that host logs them before stopping,
+// as a host that waits for the next client does.
+TEST(VfioDeviceHostLifecycle, LogsCountsBeforeStoppingWhenTheSoleClientLeaves) {
+  rocjitsu::test::ScopedTempDirectory runtime;
+  ASSERT_TRUE(initialize_runtime_directory(runtime, "rj-v-"));
+  const std::string socket_path = runtime.path() + "/v.sock";
+  MappedBarTestDevice device;
+  ASSERT_TRUE(device.usable());
+  rocjitsu::VfioDeviceHost host(socket_path, device);
+  ASSERT_TRUE(host.build());
+
+  std::atomic<bool> finished = false;
+  auto result = rocjitsu::VfioDeviceHost::ServeResult::Failed;
+  testing::internal::CaptureStderr();
+  std::jthread serving([&](std::stop_token stop) {
+    result = host.run(stop);
+    finished = true;
+  });
+  {
+    rocjitsu::test::VfioUserClient client;
+    ASSERT_TRUE(client.connect(socket_path));
+    uint32_t regions = 0;
+    uint32_t irqs = 0;
+    ASSERT_TRUE(client.device_info(regions, irqs));
+    ASSERT_TRUE(client.dma_map(0x200000, 0x1000, -1, 0));
+    const std::array<std::byte, 4> doorbell{};
+    EXPECT_EQ(host.write_outcome(0xfe001008, doorbell), simdojo::DmaAccessOutcome::Faulted);
+  }
+
+  for (int attempt = 0; attempt < 500 && !finished.load(); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_TRUE(finished.load()) << "serving must end once the sole client is gone";
+  serving.request_stop();
+  serving.join();
+  const std::string warnings = testing::internal::GetCapturedStderr();
+  host.detach();
+
+  EXPECT_EQ(result, rocjitsu::VfioDeviceHost::ServeResult::Stopped);
+  EXPECT_NE(warnings.find("declined 1 guest window(s) totalling 4096 bytes"), std::string::npos)
+      << warnings;
+  EXPECT_NE(warnings.find("1 device access(es) to guest memory faulted"), std::string::npos)
+      << warnings;
 }
 
 TEST(VfioDeviceHost, DisarmingMsixSuppressesOnlyNotification) {

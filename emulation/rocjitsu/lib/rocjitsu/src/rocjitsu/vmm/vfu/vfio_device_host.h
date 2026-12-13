@@ -232,6 +232,16 @@ public:
   /// otherwise produce one message per page.
   void note_unreachable_region(const simdojo::DmaRegion &region);
 
+  /// @brief Report that a device access to guest memory faulted.
+  /// @param[in] guest_phys Guest physical address of the access.
+  /// @param[in] length Bytes the access covered.
+  /// @param[in] kind The access, as the warning names it.
+  /// @details Logged once per client and counted; the count is logged when the
+  /// client disconnects. Without this, a device store to an address that no
+  /// window covers, such as the BAR of a device the client emulates, is
+  /// discarded without a log line.
+  void note_faulted_access(uint64_t guest_phys, std::size_t length, const char *kind);
+
   /// @brief Forget a guest memory window that the client withdrew.
   /// @param[in] region The window being withdrawn.
   /// @details Returns only once no copy is still using the window's mapping,
@@ -260,6 +270,10 @@ public:
 private:
   friend class test::VfioDeviceHostTestAccess;
 
+  simdojo::DmaAtomicLoadResult load_guest_atomic(uint64_t guest_phys, uint32_t width);
+  simdojo::DmaAccessOutcome store_guest_atomic(uint64_t guest_phys, uint32_t width, uint64_t value);
+  simdojo::DmaAtomicCompareExchangeResult
+  exchange_guest_atomic(uint64_t guest_phys, uint32_t width, uint64_t expected, uint64_t desired);
   simdojo::DmaAccessOutcome copy_guest_memory(uint64_t guest_phys, void *data, std::size_t length,
                                               bool to_guest);
   /// @brief Copy a span lying inside one mmap-backed window without entering
@@ -389,6 +403,8 @@ private:
   bool warned_unreachable_region_ = false;
   uint64_t declined_regions_ = 0;
   uint64_t declined_bytes_ = 0;
+  bool warned_faulted_access_ = false;
+  uint64_t faulted_accesses_ = 0;
   /// Read and publish only from the serving thread while holding vfu_mutex_.
   void refresh_peer_bar_window();
   std::optional<simdojo::PciBarAddressDecoder::Window> last_published_peer_bar_;
